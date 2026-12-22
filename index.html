@@ -303,7 +303,7 @@
 </head>
 <body>
 
-<div class="page" id="app"></div>
+<div class="page" id="app">Cargando horarios… Si no aparecen, revisá tu conexión y recargá la página.</div>
 
 <div class="modal-backdrop" id="modalBackdrop">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
@@ -337,7 +337,7 @@
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-app.js";
 import {
-  getFirestore, doc, onSnapshot, setDoc
+  getFirestore, doc, onSnapshot, updateDoc, deleteField, FieldPath
 } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -359,21 +359,6 @@ const MIN_FROM_9 = 3;
 const REMOTE_NAMES = ["Victoria Souto"];
 const DAYS = ["Lunes", "Martes", "Miercoles", "Jueves", "Viernes"];
 const DAY_OFFSET = { Lunes: 0, Martes: 1, Miercoles: 2, Jueves: 3, Viernes: 4 };
-
-const INITIAL_STATE = {
-  employees: [
-    { name: "Fernanda Figueroa", hours: 6, activeFrom: null, activeUntil: null },
-    { name: "Fernando Marmo", hours: 9, activeFrom: null, activeUntil: null },
-    { name: "Victoria Souto", hours: 6, activeFrom: null, activeUntil: null },
-    { name: "Camila Herrera", hours: 6, activeFrom: null, activeUntil: null },
-    { name: "Ornela Pezzini", hours: 6, activeFrom: null, activeUntil: null },
-    { name: "Nahuel Banco", hours: 6, activeFrom: null, activeUntil: null },
-    { name: "Jeronimo Ezcurra", hours: 6, activeFrom: null, activeUntil: "2026-08-31" },
-    { name: "Gonzalo Ochoa", hours: 6, activeFrom: "2026-10-05", activeUntil: null }
-  ],
-  currentWeek: "2026-08-31",
-  weeks: {}
-};
 
 let STATE = null;
 let connected = false;
@@ -404,16 +389,11 @@ function isHoliday(dateIso) {
 
 async function toggleHoliday(day) {
   const dateIso = dateForDay(STATE.currentWeek, day);
-  if (!STATE.holidays) STATE.holidays = {};
-  const wasOn = !!STATE.holidays[dateIso];
-  if (wasOn) delete STATE.holidays[dateIso]; else STATE.holidays[dateIso] = true;
-  render();
+  const wasOn = isHoliday(dateIso);
   try {
-    await setDoc(docRef, STATE);
+    await updateDoc(docRef, new FieldPath('holidays', dateIso), wasOn ? deleteField() : true);
     showToast(wasOn ? day + ' vuelve a ser día laborable.' : day + ' marcado como feriado para todos.', false);
   } catch (err) {
-    if (wasOn) STATE.holidays[dateIso] = true; else delete STATE.holidays[dateIso];
-    render();
     showToast('No se pudo guardar. Probá de nuevo.', true);
   }
 }
@@ -754,16 +734,13 @@ btnSave.addEventListener('click', async function () {
     }
   }
 
-  const w = weekData();
-  w[key(name, day)] = candidate;
-
   btnSave.disabled = true;
   btnSave.textContent = 'Guardando…';
 
   try {
-    await setDoc(docRef, STATE);
+    // Solo se escribe esta celda: nunca el documento completo.
+    await updateDoc(docRef, new FieldPath('weeks', STATE.currentWeek, key(name, day)), candidate);
     closeModal();
-    render();
     showToast('Guardado.', false);
   } catch (err) {
     showToast('No se pudo guardar. Probá de nuevo.', true);
@@ -782,27 +759,32 @@ function showToast(msg, isError) {
 }
 
 // ---- live sync with Firestore ----
-onSnapshot(docRef, function (snap) {
-  connected = true;
-  if (snap.exists()) {
-    const incoming = snap.data();
-    const preserveWeek = STATE ? STATE.currentWeek : incoming.currentWeek;
-    STATE = incoming;
-    STATE.currentWeek = preserveWeek;
-  } else {
-    STATE = JSON.parse(JSON.stringify(INITIAL_STATE));
-    setDoc(docRef, STATE).catch(function () {});
-  }
-  document.getElementById('connBanner') && document.getElementById('connBanner').classList.remove('show');
-  render();
-}, function (err) {
-  if (!STATE) {
-    STATE = JSON.parse(JSON.stringify(INITIAL_STATE));
-    render();
-  }
+// Semana en curso; sábado y domingo muestran la que empieza.
+function startingWeek() {
+  const d = new Date();
+  const wd = d.getDay();
+  d.setDate(d.getDate() + (wd === 0 ? 1 : wd === 6 ? 2 : 1 - wd));
+  return isoDate(d);
+}
+
+function showOffline() {
   const b = document.getElementById('connBanner');
   if (b) b.classList.add('show');
-});
+  else document.getElementById('app').textContent = 'No se pudo conectar con la base de datos. Revisá tu conexión y recargá la página.';
+}
+
+document.getElementById('app').textContent = 'Cargando horarios…';
+
+onSnapshot(docRef, function (snap) {
+  // Sin conexión Firestore puede informar que el documento no existe: nunca se escribe por eso.
+  if (!snap.exists()) { showOffline(); return; }
+  connected = true;
+  const week = STATE ? STATE.currentWeek : startingWeek();
+  STATE = snap.data();
+  STATE.weeks = STATE.weeks || {};
+  STATE.currentWeek = week;
+  render();
+}, showOffline);
 </script>
 </body>
 </html>
